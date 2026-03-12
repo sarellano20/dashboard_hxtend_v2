@@ -1,0 +1,63 @@
+{
+  "1": {
+    "plan": {
+      "id": "basic",
+      "name": "Basic Plan",
+      "monitors": 2
+    },
+    "monitorLayout": [
+      {
+        "id": "monitor-1",
+        "title": "Main Monitor",
+        "locked": false
+      },
+      {
+        "id": "monitor-2",
+        "title": "Second Monitor",
+        "locked": false
+      },
+      {
+        "id": "monitor-3",
+        "title": "Third Monitor",
+        "locked": true
+      }
+    ],
+    "processorsByMonitorId": {
+      "monitor-1": {
+        "port": 8001,
+        "type": "Endoscopy"
+      },
+      "monitor-2": {
+        "port": 8002,
+        "type": "Endoscopy"
+      },
+      "monitor-3": {
+        "port": 8003
+      }
+    },
+    "updatedAt": "2026-03-11T19:34:43.764Z"
+  },
+  "1773020320553": {
+    "monitorLayout": [
+      {
+        "id": "monitor-1",
+        "title": "Main Monitor",
+        "locked": false
+      },
+      {
+        "id": "monitor-2",
+        "title": "Second Monitor",
+        "locked": false
+      },
+      {
+        "id": "monitor-3",
+        "title": "Third Monitor",
+        "locked": true
+      }
+    ],
+    "processorsByMonitorId": {
+      "monitor-1": "Endoscopy"
+    },
+    "updatedAt": "2026-03-10T20:19:58.310Z"
+  }
+}
