@@ -8,20 +8,28 @@ import {
   DialogContent,
   DialogTitle,
   Fade,
+  IconButton,
   Stack,
   Typography,
+  useMediaQuery,
 } from "@mui/material";
+import { useTheme } from "@mui/material/styles";
 import RefreshRoundedIcon from "@mui/icons-material/RefreshRounded";
 import VideocamRoundedIcon from "@mui/icons-material/VideocamRounded";
 import SensorsRoundedIcon from "@mui/icons-material/SensorsRounded";
 import FullscreenRoundedIcon from "@mui/icons-material/FullscreenRounded";
 import FullscreenExitRoundedIcon from "@mui/icons-material/FullscreenExitRounded";
 import PlayArrowRoundedIcon from "@mui/icons-material/PlayArrowRounded";
+import CloseRoundedIcon from "@mui/icons-material/CloseRounded";
+import VisibilityRoundedIcon from "@mui/icons-material/VisibilityRounded";
 
 const HEALTH_URL = "/api/xreal-web/health";
 const OFFER_URL = "/api/xreal-web/offer";
 
 export default function XrealStreamPreviewModal({ open, onClose }) {
+  const theme = useTheme();
+  const isMobile = useMediaQuery(theme.breakpoints.down("sm"));
+
   const videoRef = React.useRef(null);
   const containerRef = React.useRef(null);
   const pcRef = React.useRef(null);
@@ -33,8 +41,12 @@ export default function XrealStreamPreviewModal({ open, onClose }) {
   const [statusText, setStatusText] = React.useState("Preparing stream...");
   const [connectionState, setConnectionState] = React.useState("idle");
   const [refreshTick, setRefreshTick] = React.useState(0);
-  const [isFullscreen, setIsFullscreen] = React.useState(false);
+  const [isBrowserFullscreen, setIsBrowserFullscreen] = React.useState(false);
+  const [isInternalFullscreen, setIsInternalFullscreen] = React.useState(false);
   const [needsUserStart, setNeedsUserStart] = React.useState(false);
+  const [viewerCount, setViewerCount] = React.useState(0);
+
+  const isFullscreen = isBrowserFullscreen || isInternalFullscreen;
 
   const clearRetry = React.useCallback(() => {
     if (retryTimerRef.current) {
@@ -69,11 +81,15 @@ export default function XrealStreamPreviewModal({ open, onClose }) {
       const res = await fetch(HEALTH_URL, { cache: "no-store" });
       const data = await res.json();
       const ok = Boolean(data?.ok);
+
       setServerStatus(ok ? "online" : "offline");
+      setViewerCount(Number(data?.peer_connections || 0));
+
       return ok;
     } catch (error) {
       console.error("Server health error:", error);
       setServerStatus("offline");
+      setViewerCount(0);
       return false;
     }
   }, []);
@@ -173,7 +189,7 @@ export default function XrealStreamPreviewModal({ open, onClose }) {
         }
 
         if (state === "connected") {
-          setStatusText(needsUserStart ? "Tap Start Stream" : "Live POV stream");
+          setStatusText("Live POV stream");
         }
 
         if (
@@ -238,7 +254,6 @@ export default function XrealStreamPreviewModal({ open, onClose }) {
     clearRetry,
     scheduleReconnect,
     ensureVideoPlayback,
-    needsUserStart,
   ]);
 
   const manualRefresh = React.useCallback(() => {
@@ -251,19 +266,32 @@ export default function XrealStreamPreviewModal({ open, onClose }) {
     if (!target) return;
 
     try {
-      if (target.requestFullscreen) {
+      if (!isMobile && target.requestFullscreen) {
         await target.requestFullscreen();
-      } else if (target.webkitRequestFullscreen) {
-        target.webkitRequestFullscreen();
-      } else if (target.msRequestFullscreen) {
-        target.msRequestFullscreen();
-      } else if (videoRef.current?.webkitEnterFullscreen) {
-        videoRef.current.webkitEnterFullscreen();
+        return;
       }
+
+      if (!isMobile && target.webkitRequestFullscreen) {
+        target.webkitRequestFullscreen();
+        return;
+      }
+
+      if (!isMobile && target.msRequestFullscreen) {
+        target.msRequestFullscreen();
+        return;
+      }
+
+      if (videoRef.current?.webkitEnterFullscreen && !isMobile) {
+        videoRef.current.webkitEnterFullscreen();
+        return;
+      }
+
+      setIsInternalFullscreen(true);
     } catch (error) {
       console.error("Enter fullscreen error:", error);
+      setIsInternalFullscreen(true);
     }
-  }, []);
+  }, [isMobile]);
 
   const exitFullscreen = React.useCallback(async () => {
     try {
@@ -279,6 +307,8 @@ export default function XrealStreamPreviewModal({ open, onClose }) {
       }
     } catch (error) {
       console.error("Exit fullscreen error:", error);
+    } finally {
+      setIsInternalFullscreen(false);
     }
   }, []);
 
@@ -289,7 +319,7 @@ export default function XrealStreamPreviewModal({ open, onClose }) {
         !!document.webkitFullscreenElement ||
         !!document.msFullscreenElement;
 
-      setIsFullscreen(active);
+      setIsBrowserFullscreen(active);
     };
 
     document.addEventListener("fullscreenchange", handleFullscreenChange);
@@ -323,6 +353,7 @@ export default function XrealStreamPreviewModal({ open, onClose }) {
       setStreamStatus("loading");
       setStatusText("Preparing stream...");
       setNeedsUserStart(false);
+      setIsInternalFullscreen(false);
     };
   }, [open, refreshTick, startWebRTC, clearRetry, cleanupPeer]);
 
@@ -336,7 +367,7 @@ export default function XrealStreamPreviewModal({ open, onClose }) {
         setStreamStatus("loading");
         setStatusText("Waiting for server connection...");
       }
-    }, 4000);
+    }, 3000);
 
     return () => clearInterval(interval);
   }, [open, checkServer]);
@@ -347,60 +378,105 @@ export default function XrealStreamPreviewModal({ open, onClose }) {
     <Dialog
       open={open}
       onClose={onClose}
+      fullScreen={isInternalFullscreen}
       fullWidth
-      maxWidth="lg"
+      maxWidth="md"
       PaperProps={{
         sx: {
-          width: { xs: "calc(100vw - 20px)", sm: "100%" },
-          maxWidth: { xs: "100%", sm: "lg" },
-          m: { xs: 1.25, sm: 2 },
-          borderRadius: { xs: 5, sm: 4 },
+          width: isInternalFullscreen
+            ? "100%"
+            : { xs: "calc(100vw - 20px)", sm: "100%" },
+          maxWidth: isInternalFullscreen
+            ? "100%"
+            : { xs: "100%", sm: 920 },
+          m: isInternalFullscreen ? 0 : { xs: 1.25, sm: 2 },
+          borderRadius: isInternalFullscreen ? 0 : { xs: 5, sm: 4 },
           background:
-            "linear-gradient(180deg, rgba(11,18,32,1) 0%, rgba(2,6,23,1) 100%)",
+            "linear-gradient(180deg, #06122a 0%, #020817 100%)",
           color: "#ffffff",
-          border: "1px solid rgba(148,163,184,0.14)",
+          border: isInternalFullscreen
+            ? "none"
+            : "1px solid rgba(148,163,184,0.14)",
           overflow: "hidden",
+          boxShadow: isInternalFullscreen
+            ? "none"
+            : "0 28px 80px rgba(2,6,23,0.45)",
         },
       }}
     >
-      <DialogTitle sx={{ pb: 1.2, px: { xs: 2, sm: 3 } }}>
+      <DialogTitle
+        sx={{
+          px: { xs: 2, sm: 3 },
+          pt: { xs: 2, sm: 2.5 },
+          pb: { xs: 1.5, sm: 1.5 },
+        }}
+      >
         <Stack spacing={1.5}>
-          <Stack direction="row" spacing={1.2} alignItems="center">
+          <Stack direction="row" spacing={1.25} alignItems="flex-start">
             <Box
               sx={{
-                width: { xs: 44, sm: 42 },
-                height: { xs: 44, sm: 42 },
-                borderRadius: 2.5,
-                background: "rgba(37,99,235,0.16)",
+                width: { xs: 52, sm: 46 },
+                height: { xs: 52, sm: 46 },
+                borderRadius: 3,
+                background: "rgba(37,99,235,0.18)",
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "center",
                 flexShrink: 0,
+                boxShadow: "inset 0 0 0 1px rgba(96,165,250,0.12)",
               }}
             >
-              <VideocamRoundedIcon sx={{ color: "#60a5fa" }} />
+              <VideocamRoundedIcon sx={{ color: "#60a5fa", fontSize: 28 }} />
             </Box>
 
-            <Box sx={{ minWidth: 0 }}>
-              <Typography
-                variant="h6"
-                sx={{
-                  fontWeight: 800,
-                  fontSize: { xs: "1.9rem", sm: "1.25rem" },
-                  lineHeight: 1.1,
-                }}
+            <Box sx={{ minWidth: 0, flex: 1 }}>
+              <Stack
+                direction="row"
+                justifyContent="space-between"
+                alignItems="flex-start"
+                spacing={1}
               >
-                XREAL POV Stream
-              </Typography>
-              <Typography
-                variant="body2"
-                sx={{
-                  color: "#94a3b8",
-                  fontSize: { xs: "1.05rem", sm: "0.95rem" },
-                }}
-              >
-                Live first-person preview from the connected glasses
-              </Typography>
+                <Box sx={{ minWidth: 0 }}>
+                  <Typography
+                    sx={{
+                      fontWeight: 900,
+                      fontSize: { xs: "1.95rem", sm: "2rem" },
+                      lineHeight: 1.02,
+                      letterSpacing: "-0.03em",
+                      wordBreak: "break-word",
+                    }}
+                  >
+                    XREAL POV Stream
+                  </Typography>
+
+                  <Typography
+                    sx={{
+                      mt: 0.6,
+                      color: "#94a3b8",
+                      fontSize: { xs: "1rem", sm: "1rem" },
+                      lineHeight: 1.45,
+                      maxWidth: 580,
+                    }}
+                  >
+                    Live first-person preview from the connected glasses
+                  </Typography>
+                </Box>
+
+                <IconButton
+                  onClick={onClose}
+                  sx={{
+                    color: "#cbd5e1",
+                    background: "rgba(255,255,255,0.04)",
+                    border: "1px solid rgba(148,163,184,0.18)",
+                    flexShrink: 0,
+                    "&:hover": {
+                      background: "rgba(255,255,255,0.08)",
+                    },
+                  }}
+                >
+                  <CloseRoundedIcon />
+                </IconButton>
+              </Stack>
             </Box>
           </Stack>
 
@@ -409,6 +485,7 @@ export default function XrealStreamPreviewModal({ open, onClose }) {
             spacing={1}
             flexWrap="wrap"
             useFlexGap
+            sx={{ pt: 0.4 }}
           >
             <Chip
               label={
@@ -418,8 +495,18 @@ export default function XrealStreamPreviewModal({ open, onClose }) {
                   ? "Server Offline"
                   : "Checking server..."
               }
-              color={serverStatus === "online" ? "success" : "default"}
-              sx={{ fontWeight: 700, fontSize: { xs: "0.95rem", sm: "0.8rem" } }}
+              sx={{
+                height: { xs: 40, sm: 34 },
+                borderRadius: 999,
+                px: 1,
+                fontWeight: 800,
+                fontSize: { xs: "0.98rem", sm: "0.86rem" },
+                color: "#ecfdf5",
+                background:
+                  serverStatus === "online"
+                    ? "linear-gradient(135deg, rgba(34,197,94,0.92) 0%, rgba(22,163,74,0.92) 100%)"
+                    : "rgba(71,85,105,0.55)",
+              }}
             />
             <Chip
               label={
@@ -430,106 +517,131 @@ export default function XrealStreamPreviewModal({ open, onClose }) {
                   : "Waiting Stream"
               }
               sx={{
-                fontWeight: 700,
-                fontSize: { xs: "0.95rem", sm: "0.8rem" },
+                height: { xs: 40, sm: 34 },
+                borderRadius: 999,
+                px: 1,
+                fontWeight: 800,
+                fontSize: { xs: "0.98rem", sm: "0.86rem" },
+                color: streamStatus === "live" ? "#86efac" : "#cbd5e1",
                 background:
                   streamStatus === "live"
-                    ? "rgba(34,197,94,0.14)"
-                    : "rgba(148,163,184,0.14)",
-                color: streamStatus === "live" ? "#4ade80" : "#cbd5e1",
+                    ? "rgba(16,185,129,0.16)"
+                    : "rgba(71,85,105,0.30)",
+                border:
+                  streamStatus === "live"
+                    ? "1px solid rgba(16,185,129,0.18)"
+                    : "1px solid rgba(148,163,184,0.10)",
+              }}
+            />
+            <Chip
+              icon={<VisibilityRoundedIcon sx={{ color: "#93c5fd !important" }} />}
+              label={`${viewerCount} viewer${viewerCount === 1 ? "" : "s"}`}
+              sx={{
+                height: { xs: 40, sm: 34 },
+                borderRadius: 999,
+                px: 1,
+                fontWeight: 800,
+                fontSize: { xs: "0.98rem", sm: "0.86rem" },
+                color: "#dbeafe",
+                background: "rgba(37,99,235,0.14)",
+                border: "1px solid rgba(59,130,246,0.14)",
               }}
             />
           </Stack>
         </Stack>
       </DialogTitle>
 
-      <DialogContent sx={{ px: { xs: 2, sm: 3 }, pb: { xs: 2, sm: 3 } }}>
+      <DialogContent
+        sx={{
+          px: { xs: 2, sm: 3 },
+          pb: { xs: 2, sm: 3 },
+          pt: 1,
+        }}
+      >
         <Stack spacing={2}>
           <Stack
             direction={{ xs: "column", sm: "row" }}
-            justifyContent="space-between"
             spacing={1.2}
           >
-            <Stack
-              direction={{ xs: "column", sm: "row" }}
-              spacing={1.2}
-              useFlexGap
+            <Button
+              variant="contained"
+              startIcon={<RefreshRoundedIcon />}
+              onClick={manualRefresh}
+              sx={{
+                minHeight: { xs: 50, sm: 44 },
+                borderRadius: 999,
+                textTransform: "none",
+                fontWeight: 800,
+                fontSize: { xs: "1rem", sm: "0.95rem" },
+                px: 2.2,
+                background: "linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%)",
+                boxShadow: "0 14px 30px rgba(37,99,235,0.28)",
+              }}
             >
+              Refresh Stream
+            </Button>
+
+            {!isFullscreen ? (
               <Button
-                fullWidth={false}
-                variant="contained"
-                startIcon={<RefreshRoundedIcon />}
-                onClick={manualRefresh}
+                variant="outlined"
+                startIcon={<FullscreenRoundedIcon />}
+                onClick={enterFullscreen}
                 sx={{
-                  minWidth: { xs: "100%", sm: 170 },
-                  borderRadius: 3,
+                  minHeight: { xs: 50, sm: 44 },
+                  borderRadius: 999,
                   textTransform: "none",
-                  fontWeight: 700,
-                  py: { xs: 1.2, sm: 1 },
+                  fontWeight: 800,
                   fontSize: { xs: "1rem", sm: "0.95rem" },
-                  background: "linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%)",
-                  boxShadow: "0 12px 30px rgba(37,99,235,0.28)",
+                  px: 2.2,
+                  color: "#fff",
+                  borderColor: "rgba(148,163,184,0.28)",
+                  background: "rgba(255,255,255,0.02)",
                 }}
               >
-                Refresh Stream
+                Fullscreen
               </Button>
-
-              {!isFullscreen ? (
-                <Button
-                  variant="outlined"
-                  startIcon={<FullscreenRoundedIcon />}
-                  onClick={enterFullscreen}
-                  sx={{
-                    minWidth: { xs: "100%", sm: 170 },
-                    borderRadius: 3,
-                    textTransform: "none",
-                    fontWeight: 700,
-                    py: { xs: 1.2, sm: 1 },
-                    fontSize: { xs: "1rem", sm: "0.95rem" },
-                    color: "#fff",
-                    borderColor: "#475569",
-                  }}
-                >
-                  Fullscreen
-                </Button>
-              ) : (
-                <Button
-                  variant="outlined"
-                  startIcon={<FullscreenExitRoundedIcon />}
-                  onClick={exitFullscreen}
-                  sx={{
-                    minWidth: { xs: "100%", sm: 170 },
-                    borderRadius: 3,
-                    textTransform: "none",
-                    fontWeight: 700,
-                    py: { xs: 1.2, sm: 1 },
-                    fontSize: { xs: "1rem", sm: "0.95rem" },
-                    color: "#fff",
-                    borderColor: "#475569",
-                  }}
-                >
-                  Exit Fullscreen
-                </Button>
-              )}
-            </Stack>
+            ) : (
+              <Button
+                variant="outlined"
+                startIcon={<FullscreenExitRoundedIcon />}
+                onClick={exitFullscreen}
+                sx={{
+                  minHeight: { xs: 50, sm: 44 },
+                  borderRadius: 999,
+                  textTransform: "none",
+                  fontWeight: 800,
+                  fontSize: { xs: "1rem", sm: "0.95rem" },
+                  px: 2.2,
+                  color: "#fff",
+                  borderColor: "rgba(148,163,184,0.28)",
+                  background: "rgba(255,255,255,0.02)",
+                }}
+              >
+                Exit Fullscreen
+              </Button>
+            )}
           </Stack>
 
           <Box
             ref={containerRef}
             sx={{
               width: "100%",
-              minHeight: { xs: 360, sm: 460 },
-              height: isFullscreen ? "100vh" : "auto",
-              borderRadius: isFullscreen ? 0 : 4,
+              minHeight: isFullscreen
+                ? "calc(100vh - 210px)"
+                : { xs: 360, sm: 500 },
+              height: isFullscreen ? "calc(100vh - 210px)" : "auto",
+              borderRadius: isFullscreen ? 0 : 5,
               overflow: "hidden",
-              background: "#000",
+              background:
+                "linear-gradient(180deg, rgba(2,6,23,0.96) 0%, rgba(0,0,0,1) 100%)",
               border: isFullscreen
                 ? "none"
-                : "1px solid rgba(148,163,184,0.14)",
+                : "1px solid rgba(148,163,184,0.12)",
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
               position: "relative",
+              boxShadow: "inset 0 0 0 1px rgba(255,255,255,0.02)",
             }}
           >
             <video
@@ -555,7 +667,8 @@ export default function XrealStreamPreviewModal({ open, onClose }) {
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "center",
-                  background: "rgba(2,6,23,0.45)",
+                  background: "rgba(2,6,23,0.40)",
+                  backdropFilter: "blur(2px)",
                   zIndex: 4,
                 }}
               >
@@ -566,10 +679,10 @@ export default function XrealStreamPreviewModal({ open, onClose }) {
                   sx={{
                     borderRadius: 999,
                     px: 3,
-                    py: 1.4,
+                    py: 1.35,
                     textTransform: "none",
-                    fontWeight: 800,
-                    fontSize: { xs: "1rem", sm: "0.95rem" },
+                    fontWeight: 900,
+                    fontSize: { xs: "1rem", sm: "0.96rem" },
                     background:
                       "linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%)",
                     boxShadow: "0 16px 36px rgba(37,99,235,0.32)",
@@ -586,18 +699,18 @@ export default function XrealStreamPreviewModal({ open, onClose }) {
                   position: "absolute",
                   inset: 0,
                   background:
-                    "radial-gradient(circle at center, rgba(15,23,42,0.65) 0%, rgba(2,6,23,0.92) 100%)",
+                    "radial-gradient(circle at center, rgba(15,23,42,0.68) 0%, rgba(2,6,23,0.96) 100%)",
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "center",
                   zIndex: 3,
                 }}
               >
-                <Stack spacing={2} alignItems="center" sx={{ px: 3 }}>
+                <Stack spacing={2.2} alignItems="center" sx={{ px: 3 }}>
                   <Box
                     sx={{
-                      width: { xs: 92, sm: 96 },
-                      height: { xs: 92, sm: 96 },
+                      width: { xs: 96, sm: 108 },
+                      height: { xs: 96, sm: 108 },
                       borderRadius: "50%",
                       background:
                         "radial-gradient(circle, rgba(37,99,235,0.24) 0%, rgba(37,99,235,0.10) 60%, rgba(37,99,235,0.03) 100%)",
@@ -606,25 +719,26 @@ export default function XrealStreamPreviewModal({ open, onClose }) {
                       justifyContent: "center",
                       border: "1px solid rgba(96,165,250,0.18)",
                       position: "relative",
+                      boxShadow: "0 0 0 10px rgba(37,99,235,0.04)",
                     }}
                   >
                     <CircularProgress
-                      size={70}
+                      size={76}
                       thickness={3.2}
                       sx={{
                         color: "#60a5fa",
                         position: "absolute",
                       }}
                     />
-                    <SensorsRoundedIcon sx={{ color: "#93c5fd", fontSize: 34 }} />
+                    <SensorsRoundedIcon sx={{ color: "#93c5fd", fontSize: 36 }} />
                   </Box>
 
                   <Typography
-                    variant="h6"
-                    fontWeight={800}
                     sx={{
-                      fontSize: { xs: "1.8rem", sm: "1.25rem" },
+                      fontWeight: 900,
+                      fontSize: { xs: "1.6rem", sm: "1.35rem" },
                       textAlign: "center",
+                      letterSpacing: "-0.02em",
                     }}
                   >
                     {serverStatus !== "online"
@@ -633,13 +747,12 @@ export default function XrealStreamPreviewModal({ open, onClose }) {
                   </Typography>
 
                   <Typography
-                    variant="body2"
                     sx={{
                       color: "#94a3b8",
                       textAlign: "center",
-                      maxWidth: 440,
+                      maxWidth: 460,
                       lineHeight: 1.7,
-                      fontSize: { xs: "1rem", sm: "0.95rem" },
+                      fontSize: { xs: "1rem", sm: "0.96rem" },
                     }}
                   >
                     {serverStatus !== "online"
@@ -651,24 +764,27 @@ export default function XrealStreamPreviewModal({ open, onClose }) {
             </Fade>
           </Box>
 
-          <Stack direction="row" justifyContent="flex-end">
-            <Button
-              onClick={onClose}
-              variant="outlined"
-              sx={{
-                minWidth: { xs: 120, sm: 110 },
-                borderRadius: 999,
-                textTransform: "none",
-                fontWeight: 700,
-                py: { xs: 1.1, sm: 0.9 },
-                fontSize: { xs: "1rem", sm: "0.95rem" },
-                color: "#fff",
-                borderColor: "#475569",
-              }}
-            >
-              Close
-            </Button>
-          </Stack>
+          {!isFullscreen ? (
+            <Stack direction="row" justifyContent="flex-end">
+              <Button
+                onClick={onClose}
+                variant="outlined"
+                sx={{
+                  minWidth: { xs: 120, sm: 110 },
+                  borderRadius: 999,
+                  textTransform: "none",
+                  fontWeight: 800,
+                  py: { xs: 1.05, sm: 0.9 },
+                  fontSize: { xs: "1rem", sm: "0.95rem" },
+                  color: "#fff",
+                  borderColor: "rgba(148,163,184,0.28)",
+                  background: "rgba(255,255,255,0.02)",
+                }}
+              >
+                Close
+              </Button>
+            </Stack>
+          ) : null}
         </Stack>
       </DialogContent>
     </Dialog>
