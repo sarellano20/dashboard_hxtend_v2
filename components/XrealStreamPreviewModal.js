@@ -14,21 +14,31 @@ import {
 import RefreshRoundedIcon from "@mui/icons-material/RefreshRounded";
 import VideocamRoundedIcon from "@mui/icons-material/VideocamRounded";
 import SensorsRoundedIcon from "@mui/icons-material/SensorsRounded";
+import FullscreenRoundedIcon from "@mui/icons-material/FullscreenRounded";
+import FullscreenExitRoundedIcon from "@mui/icons-material/FullscreenExitRounded";
 
 const HEALTH_URL = "/api/xreal-web/health";
 const OFFER_URL = "/api/xreal-web/offer";
+const SESSION_URL = "/api/xreal-web/session";
 
-export default function XrealStreamPreviewModal({ open, onClose }) {
+function makeSessionId() {
+  return `xreal_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export default function XrealStreamPreviewModal({ open, onClose, userId }) {
   const videoRef = React.useRef(null);
+  const containerRef = React.useRef(null);
   const pcRef = React.useRef(null);
   const retryTimerRef = React.useRef(null);
   const mountedRef = React.useRef(false);
+  const localSessionIdRef = React.useRef(makeSessionId());
 
   const [serverStatus, setServerStatus] = React.useState("checking");
   const [streamStatus, setStreamStatus] = React.useState("loading");
   const [statusText, setStatusText] = React.useState("Preparing stream...");
   const [connectionState, setConnectionState] = React.useState("idle");
   const [refreshTick, setRefreshTick] = React.useState(0);
+  const [isFullscreen, setIsFullscreen] = React.useState(false);
 
   const clearRetry = React.useCallback(() => {
     if (retryTimerRef.current) {
@@ -57,6 +67,48 @@ export default function XrealStreamPreviewModal({ open, onClose }) {
       } catch {}
     }
   }, []);
+
+  const publishSessionState = React.useCallback(
+    async (isOpen) => {
+      if (!userId) return;
+
+      try {
+        await fetch(SESSION_URL, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            userId,
+            isOpen,
+            sessionId: localSessionIdRef.current,
+          }),
+        });
+      } catch (error) {
+        console.error("publishSessionState error:", error);
+      }
+    },
+    [userId]
+  );
+
+  const fetchSessionState = React.useCallback(async () => {
+    if (!userId) return null;
+
+    try {
+      const res = await fetch(
+        `${SESSION_URL}?userId=${encodeURIComponent(userId)}`,
+        { cache: "no-store" }
+      );
+
+      const data = await res.json();
+      if (!res.ok || !data?.ok) return null;
+
+      return data.session;
+    } catch (error) {
+      console.error("fetchSessionState error:", error);
+      return null;
+    }
+  }, [userId]);
 
   const checkServer = React.useCallback(async () => {
     try {
@@ -119,7 +171,6 @@ export default function XrealStreamPreviewModal({ open, onClose }) {
 
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
-
           try {
             await videoRef.current.play();
           } catch (err) {
@@ -208,15 +259,61 @@ export default function XrealStreamPreviewModal({ open, onClose }) {
     }
   }, [checkServer, cleanupPeer, clearRetry, scheduleReconnect]);
 
-  const manualRefresh = React.useCallback(async () => {
+  const manualRefresh = React.useCallback(() => {
     setStatusText("Refreshing stream...");
     setRefreshTick(Date.now());
+  }, []);
+
+  const enterFullscreen = React.useCallback(async () => {
+    const target = containerRef.current;
+    if (!target) return;
+
+    try {
+      if (target.requestFullscreen) {
+        await target.requestFullscreen();
+      } else if (target.webkitRequestFullscreen) {
+        target.webkitRequestFullscreen();
+      } else if (videoRef.current?.webkitEnterFullscreen) {
+        videoRef.current.webkitEnterFullscreen();
+      }
+    } catch (error) {
+      console.error("Enter fullscreen error:", error);
+    }
+  }, []);
+
+  const exitFullscreen = React.useCallback(async () => {
+    try {
+      if (document.fullscreenElement && document.exitFullscreen) {
+        await document.exitFullscreen();
+      } else if (document.webkitFullscreenElement && document.webkitExitFullscreen) {
+        document.webkitExitFullscreen();
+      }
+    } catch (error) {
+      console.error("Exit fullscreen error:", error);
+    }
+  }, []);
+
+  React.useEffect(() => {
+    const handleFullscreenChange = () => {
+      const active =
+        !!document.fullscreenElement || !!document.webkitFullscreenElement;
+      setIsFullscreen(active);
+    };
+
+    document.addEventListener("fullscreenchange", handleFullscreenChange);
+    document.addEventListener("webkitfullscreenchange", handleFullscreenChange);
+
+    return () => {
+      document.removeEventListener("fullscreenchange", handleFullscreenChange);
+      document.removeEventListener("webkitfullscreenchange", handleFullscreenChange);
+    };
   }, []);
 
   React.useEffect(() => {
     if (!open) return;
 
     mountedRef.current = true;
+    publishSessionState(true);
     startWebRTC();
 
     return () => {
@@ -226,23 +323,29 @@ export default function XrealStreamPreviewModal({ open, onClose }) {
       setConnectionState("idle");
       setStreamStatus("loading");
       setStatusText("Preparing stream...");
+      publishSessionState(false);
     };
-  }, [open, refreshTick, startWebRTC, clearRetry, cleanupPeer]);
+  }, [open, refreshTick, startWebRTC, clearRetry, cleanupPeer, publishSessionState]);
 
   React.useEffect(() => {
-    if (!open) return;
+    if (!userId) return;
 
     const interval = setInterval(async () => {
-      const ok = await checkServer();
+      const session = await fetchSessionState();
+      if (!session) return;
 
-      if (!ok) {
-        setStreamStatus("loading");
-        setStatusText("Waiting for server connection...");
+      if (session.isOpen && !open) {
+        // esto lo manejará el dashboard abriendo la modal
       }
-    }, 4000);
+
+      if (!session.isOpen && open) {
+        setStreamStatus("loading");
+        setStatusText("Waiting for XREAL POV stream...");
+      }
+    }, 2000);
 
     return () => clearInterval(interval);
-  }, [open, checkServer]);
+  }, [userId, open, fetchSessionState]);
 
   const showLoader = serverStatus !== "online" || streamStatus !== "live";
 
@@ -330,32 +433,73 @@ export default function XrealStreamPreviewModal({ open, onClose }) {
 
       <DialogContent>
         <Stack spacing={2.5}>
-          <Stack direction="row" justifyContent="flex-end">
-            <Button
-              variant="contained"
-              startIcon={<RefreshRoundedIcon />}
-              onClick={manualRefresh}
-              sx={{
-                minWidth: 180,
-                borderRadius: 3,
-                textTransform: "none",
-                fontWeight: 700,
-                background: "linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%)",
-                boxShadow: "0 12px 30px rgba(37,99,235,0.28)",
-              }}
-            >
-              Refresh Stream
-            </Button>
+          <Stack
+            direction={{ xs: "column", sm: "row" }}
+            justifyContent="space-between"
+            spacing={1.5}
+          >
+            <Stack direction="row" spacing={1.2} flexWrap="wrap">
+              <Button
+                variant="contained"
+                startIcon={<RefreshRoundedIcon />}
+                onClick={manualRefresh}
+                sx={{
+                  minWidth: 170,
+                  borderRadius: 3,
+                  textTransform: "none",
+                  fontWeight: 700,
+                  background: "linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%)",
+                }}
+              >
+                Refresh Stream
+              </Button>
+
+              {!isFullscreen ? (
+                <Button
+                  variant="outlined"
+                  startIcon={<FullscreenRoundedIcon />}
+                  onClick={enterFullscreen}
+                  sx={{
+                    minWidth: 170,
+                    borderRadius: 3,
+                    textTransform: "none",
+                    fontWeight: 700,
+                    color: "#fff",
+                    borderColor: "#475569",
+                  }}
+                >
+                  Fullscreen
+                </Button>
+              ) : (
+                <Button
+                  variant="outlined"
+                  startIcon={<FullscreenExitRoundedIcon />}
+                  onClick={exitFullscreen}
+                  sx={{
+                    minWidth: 170,
+                    borderRadius: 3,
+                    textTransform: "none",
+                    fontWeight: 700,
+                    color: "#fff",
+                    borderColor: "#475569",
+                  }}
+                >
+                  Exit Fullscreen
+                </Button>
+              )}
+            </Stack>
           </Stack>
 
           <Box
+            ref={containerRef}
             sx={{
               width: "100%",
               minHeight: 460,
-              borderRadius: 4,
+              height: isFullscreen ? "100vh" : "auto",
+              borderRadius: isFullscreen ? 0 : 4,
               overflow: "hidden",
               background: "#000",
-              border: "1px solid rgba(148,163,184,0.14)",
+              border: isFullscreen ? "none" : "1px solid rgba(148,163,184,0.14)",
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
