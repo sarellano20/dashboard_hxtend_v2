@@ -28,9 +28,16 @@ function ensureFile() {
 
 function readStore() {
   ensureFile();
+
   try {
     const raw = fs.readFileSync(FILE_PATH, "utf8");
-    return JSON.parse(raw);
+    const parsed = JSON.parse(raw);
+
+    return {
+      seq: Number(parsed?.seq || 0),
+      pending: parsed?.pending || null,
+      updatedAt: Number(parsed?.updatedAt || Date.now()),
+    };
   } catch (error) {
     return {
       seq: 0,
@@ -47,35 +54,46 @@ function writeStore(data) {
 
 function isExpired(command) {
   if (!command || !command.expiresAt) return true;
-  return Date.now() > command.expiresAt;
+  return Date.now() > Number(command.expiresAt);
 }
 
 export default function handler(req, res) {
   try {
     if (req.method === "GET") {
       const store = readStore();
-      const pending =
-        store.pending && !store.pending.consumed && !isExpired(store.pending)
-          ? store.pending
-          : null;
+
+      const hasValidPending =
+        !!store.pending &&
+        !store.pending.consumed &&
+        !isExpired(store.pending);
+
+      if (!hasValidPending && store.pending) {
+        store.pending = null;
+        store.updatedAt = Date.now();
+        writeStore(store);
+      }
 
       return res.status(200).json({
         ok: true,
-        hasCommand: !!pending,
-        command: pending,
+        hasCommand: hasValidPending,
+        command: hasValidPending ? store.pending : null,
         serverTime: Date.now(),
       });
     }
 
     if (req.method === "POST") {
       const body =
-        typeof req.body === "string" ? JSON.parse(req.body || "{}") : req.body || {};
+        typeof req.body === "string"
+          ? JSON.parse(req.body || "{}")
+          : req.body || {};
 
-      // ACK desde Unity
       if (body.type === "ack") {
         const store = readStore();
 
-        if (store.pending && Number(store.pending.seq) === Number(body.seq)) {
+        if (
+          store.pending &&
+          Number(store.pending.seq) === Number(body.seq)
+        ) {
           store.pending.consumed = true;
           store.pending.acknowledgedAt = Date.now();
           store.updatedAt = Date.now();
@@ -93,9 +111,22 @@ export default function handler(req, res) {
         "scale_shrink",
         "layout_1",
         "layout_2",
+        "move_left",
+        "move_right",
+        "move_up",
+        "move_down",
+        "move_forward",
+        "move_backward",
+        "reset_all",
       ];
 
-      const validTargets = ["monitor-1", "monitor-2", "both", "layout"];
+      const validTargets = [
+        "monitor-1",
+        "monitor-2",
+        "both",
+        "layout",
+        "scene",
+      ];
 
       const action = String(body.action || "").trim();
       const target = String(body.target || "").trim();
@@ -104,6 +135,8 @@ export default function handler(req, res) {
         return res.status(400).json({
           ok: false,
           error: "Invalid action",
+          received: action,
+          allowed: validActions,
         });
       }
 
@@ -111,6 +144,8 @@ export default function handler(req, res) {
         return res.status(400).json({
           ok: false,
           error: "Invalid target",
+          received: target,
+          allowed: validTargets,
         });
       }
 
@@ -124,7 +159,7 @@ export default function handler(req, res) {
         target,
         consumed: false,
         createdAt: Date.now(),
-        expiresAt: Date.now() + 10000, // 10 segundos
+        expiresAt: Date.now() + 12000,
       };
       store.updatedAt = Date.now();
 

@@ -1,13 +1,5 @@
 {
-  "seq": 7,
-  "pending": {
-    "seq": 7,
-    "action": "scale_shrink",
-    "target": "monitor-1",
-    "consumed": true,
-    "createdAt": 1773349110936,
-    "expiresAt": 1773349120936,
-    "acknowledgedAt": 1773349111211
-  },
-  "updatedAt": 1773349111211
+  "seq": 14,
+  "pending": null,
+  "updatedAt": 1773351834788
 }
