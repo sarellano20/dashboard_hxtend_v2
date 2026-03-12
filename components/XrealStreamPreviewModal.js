@@ -1,5 +1,6 @@
 import * as React from "react";
 import {
+  Alert,
   Box,
   Button,
   Chip,
@@ -22,9 +23,13 @@ import FullscreenExitRoundedIcon from "@mui/icons-material/FullscreenExitRounded
 import PlayArrowRoundedIcon from "@mui/icons-material/PlayArrowRounded";
 import CloseRoundedIcon from "@mui/icons-material/CloseRounded";
 import VisibilityRoundedIcon from "@mui/icons-material/VisibilityRounded";
+import OpenInFullRoundedIcon from "@mui/icons-material/OpenInFullRounded";
+import CloseFullscreenRoundedIcon from "@mui/icons-material/CloseFullscreenRounded";
+import DashboardCustomizeRoundedIcon from "@mui/icons-material/DashboardCustomizeRounded";
 
 const HEALTH_URL = "/api/xreal-web/health";
 const OFFER_URL = "/api/xreal-web/offer";
+const SCENE_CONTROL_URL = "/api/hxtend/scene-control";
 
 export default function XrealStreamPreviewModal({ open, onClose }) {
   const theme = useTheme();
@@ -45,6 +50,10 @@ export default function XrealStreamPreviewModal({ open, onClose }) {
   const [isInternalFullscreen, setIsInternalFullscreen] = React.useState(false);
   const [needsUserStart, setNeedsUserStart] = React.useState(false);
   const [viewerCount, setViewerCount] = React.useState(0);
+
+  const [sceneActionLoading, setSceneActionLoading] = React.useState("");
+  const [sceneActionMessage, setSceneActionMessage] = React.useState("");
+  const [sceneActionError, setSceneActionError] = React.useState("");
 
   const isFullscreen = isBrowserFullscreen || isInternalFullscreen;
 
@@ -256,6 +265,49 @@ export default function XrealStreamPreviewModal({ open, onClose }) {
     ensureVideoPlayback,
   ]);
 
+  const sendSceneAction = React.useCallback(async (action, target) => {
+    setSceneActionLoading(`${action}:${target}`);
+    setSceneActionError("");
+    setSceneActionMessage("");
+
+    try {
+      const res = await fetch(SCENE_CONTROL_URL, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ action, target }),
+      });
+
+      const data = await res.json();
+
+      if (!res.ok || !data?.ok) {
+        throw new Error(data?.error || "Failed to send scene action");
+      }
+
+      const niceLabelMap = {
+        "scale_grow:monitor-1": "Grow Monitor 1 sent to Unity",
+        "scale_shrink:monitor-1": "Shrink Monitor 1 sent to Unity",
+        "scale_grow:monitor-2": "Grow Monitor 2 sent to Unity",
+        "scale_shrink:monitor-2": "Shrink Monitor 2 sent to Unity",
+        "layout_1:layout": "Layout 1 sent to Unity",
+        "layout_2:layout": "Layout 2 sent to Unity",
+      };
+
+      const key = `${action}:${target}`;
+      setSceneActionMessage(niceLabelMap[key] || "Action sent to Unity");
+
+      setTimeout(() => {
+        setSceneActionMessage("");
+      }, 1800);
+    } catch (error) {
+      console.error("sendSceneAction error:", error);
+      setSceneActionError(error.message || "Unable to send action");
+    } finally {
+      setSceneActionLoading("");
+    }
+  }, []);
+
   const manualRefresh = React.useCallback(() => {
     setStatusText("Refreshing stream...");
     setRefreshTick(Date.now());
@@ -354,6 +406,9 @@ export default function XrealStreamPreviewModal({ open, onClose }) {
       setStatusText("Preparing stream...");
       setNeedsUserStart(false);
       setIsInternalFullscreen(false);
+      setSceneActionLoading("");
+      setSceneActionMessage("");
+      setSceneActionError("");
     };
   }, [open, refreshTick, startWebRTC, clearRetry, cleanupPeer]);
 
@@ -374,6 +429,9 @@ export default function XrealStreamPreviewModal({ open, onClose }) {
 
   const showLoader = serverStatus !== "online" || streamStatus !== "live";
 
+  const isActionBusy = (action, target) =>
+    sceneActionLoading === `${action}:${target}`;
+
   return (
     <Dialog
       open={open}
@@ -391,8 +449,7 @@ export default function XrealStreamPreviewModal({ open, onClose }) {
             : { xs: "100%", sm: 920 },
           m: isInternalFullscreen ? 0 : { xs: 1.25, sm: 2 },
           borderRadius: isInternalFullscreen ? 0 : { xs: 5, sm: 4 },
-          background:
-            "linear-gradient(180deg, #06122a 0%, #020817 100%)",
+          background: "linear-gradient(180deg, #06122a 0%, #020817 100%)",
           color: "#ffffff",
           border: isInternalFullscreen
             ? "none"
@@ -534,7 +591,9 @@ export default function XrealStreamPreviewModal({ open, onClose }) {
               }}
             />
             <Chip
-              icon={<VisibilityRoundedIcon sx={{ color: "#93c5fd !important" }} />}
+              icon={
+                <VisibilityRoundedIcon sx={{ color: "#93c5fd !important" }} />
+              }
               label={`${viewerCount} viewer${viewerCount === 1 ? "" : "s"}`}
               sx={{
                 height: { xs: 40, sm: 34 },
@@ -559,10 +618,7 @@ export default function XrealStreamPreviewModal({ open, onClose }) {
         }}
       >
         <Stack spacing={2}>
-          <Stack
-            direction={{ xs: "column", sm: "row" }}
-            spacing={1.2}
-          >
+          <Stack direction={{ xs: "column", sm: "row" }} spacing={1.2}>
             <Button
               variant="contained"
               startIcon={<RefreshRoundedIcon />}
@@ -763,6 +819,274 @@ export default function XrealStreamPreviewModal({ open, onClose }) {
               </Box>
             </Fade>
           </Box>
+
+          {!isFullscreen ? (
+            <Box
+              sx={{
+                p: { xs: 1.5, sm: 2 },
+                borderRadius: 4,
+                border: "1px solid rgba(148,163,184,0.12)",
+                background:
+                  "linear-gradient(180deg, rgba(15,23,42,0.72) 0%, rgba(2,6,23,0.82) 100%)",
+                boxShadow: "inset 0 0 0 1px rgba(255,255,255,0.02)",
+              }}
+            >
+              <Stack spacing={1.6}>
+                <Stack
+                  direction="row"
+                  spacing={1.2}
+                  alignItems="center"
+                  flexWrap="wrap"
+                  useFlexGap
+                >
+                  <Box
+                    sx={{
+                      width: 42,
+                      height: 42,
+                      borderRadius: 3,
+                      background: "rgba(59,130,246,0.14)",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      border: "1px solid rgba(96,165,250,0.14)",
+                      flexShrink: 0,
+                    }}
+                  >
+                    <DashboardCustomizeRoundedIcon
+                      sx={{ color: "#93c5fd", fontSize: 22 }}
+                    />
+                  </Box>
+
+                  <Box sx={{ minWidth: 0, flex: 1 }}>
+                    <Typography
+                      sx={{
+                        fontWeight: 900,
+                        fontSize: { xs: "1.05rem", sm: "1rem" },
+                        letterSpacing: "-0.02em",
+                      }}
+                    >
+                      Unity Scene Controls
+                    </Typography>
+                    <Typography
+                      sx={{
+                        mt: 0.25,
+                        color: "#94a3b8",
+                        fontSize: { xs: "0.92rem", sm: "0.9rem" },
+                        lineHeight: 1.55,
+                      }}
+                    >
+                      Send live actions from this modal to the Unity scene while
+                      viewing the stream.
+                    </Typography>
+                  </Box>
+                </Stack>
+
+                {sceneActionMessage ? (
+                  <Alert
+                    severity="success"
+                    sx={{
+                      borderRadius: 3,
+                      background: "rgba(16,185,129,0.12)",
+                      color: "#d1fae5",
+                      border: "1px solid rgba(16,185,129,0.16)",
+                      "& .MuiAlert-icon": {
+                        color: "#34d399",
+                      },
+                    }}
+                  >
+                    {sceneActionMessage}
+                  </Alert>
+                ) : null}
+
+                {sceneActionError ? (
+                  <Alert
+                    severity="error"
+                    sx={{
+                      borderRadius: 3,
+                      background: "rgba(239,68,68,0.10)",
+                      color: "#fecaca",
+                      border: "1px solid rgba(239,68,68,0.14)",
+                    }}
+                  >
+                    {sceneActionError}
+                  </Alert>
+                ) : null}
+
+                <Stack spacing={1.2}>
+                  <Typography
+                    sx={{
+                      fontWeight: 800,
+                      fontSize: "0.88rem",
+                      color: "#cbd5e1",
+                      letterSpacing: "0.02em",
+                      textTransform: "uppercase",
+                    }}
+                  >
+                    Scale Controls
+                  </Typography>
+
+                  <Stack
+                    direction={{ xs: "column", sm: "row" }}
+                    spacing={1}
+                    flexWrap="wrap"
+                    useFlexGap
+                  >
+                    <Button
+                      variant="contained"
+                      startIcon={<OpenInFullRoundedIcon />}
+                      disabled={!!sceneActionLoading}
+                      onClick={() =>
+                        sendSceneAction("scale_grow", "monitor-1")
+                      }
+                      sx={{
+                        minHeight: 44,
+                        borderRadius: 999,
+                        textTransform: "none",
+                        fontWeight: 800,
+                        px: 2,
+                        background:
+                          "linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%)",
+                      }}
+                    >
+                      {isActionBusy("scale_grow", "monitor-1")
+                        ? "Sending..."
+                        : "Grow Monitor 1"}
+                    </Button>
+
+                    <Button
+                      variant="outlined"
+                      startIcon={<CloseFullscreenRoundedIcon />}
+                      disabled={!!sceneActionLoading}
+                      onClick={() =>
+                        sendSceneAction("scale_shrink", "monitor-1")
+                      }
+                      sx={{
+                        minHeight: 44,
+                        borderRadius: 999,
+                        textTransform: "none",
+                        fontWeight: 800,
+                        px: 2,
+                        color: "#fff",
+                        borderColor: "rgba(148,163,184,0.28)",
+                        background: "rgba(255,255,255,0.02)",
+                      }}
+                    >
+                      {isActionBusy("scale_shrink", "monitor-1")
+                        ? "Sending..."
+                        : "Shrink Monitor 1"}
+                    </Button>
+
+                    <Button
+                      variant="contained"
+                      startIcon={<OpenInFullRoundedIcon />}
+                      disabled={!!sceneActionLoading}
+                      onClick={() =>
+                        sendSceneAction("scale_grow", "monitor-2")
+                      }
+                      sx={{
+                        minHeight: 44,
+                        borderRadius: 999,
+                        textTransform: "none",
+                        fontWeight: 800,
+                        px: 2,
+                        background:
+                          "linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%)",
+                      }}
+                    >
+                      {isActionBusy("scale_grow", "monitor-2")
+                        ? "Sending..."
+                        : "Grow Monitor 2"}
+                    </Button>
+
+                    <Button
+                      variant="outlined"
+                      startIcon={<CloseFullscreenRoundedIcon />}
+                      disabled={!!sceneActionLoading}
+                      onClick={() =>
+                        sendSceneAction("scale_shrink", "monitor-2")
+                      }
+                      sx={{
+                        minHeight: 44,
+                        borderRadius: 999,
+                        textTransform: "none",
+                        fontWeight: 800,
+                        px: 2,
+                        color: "#fff",
+                        borderColor: "rgba(148,163,184,0.28)",
+                        background: "rgba(255,255,255,0.02)",
+                      }}
+                    >
+                      {isActionBusy("scale_shrink", "monitor-2")
+                        ? "Sending..."
+                        : "Shrink Monitor 2"}
+                    </Button>
+                  </Stack>
+                </Stack>
+
+                <Stack spacing={1.2}>
+                  <Typography
+                    sx={{
+                      fontWeight: 800,
+                      fontSize: "0.88rem",
+                      color: "#cbd5e1",
+                      letterSpacing: "0.02em",
+                      textTransform: "uppercase",
+                    }}
+                  >
+                    Layout Controls
+                  </Typography>
+
+                  <Stack
+                    direction={{ xs: "column", sm: "row" }}
+                    spacing={1}
+                    flexWrap="wrap"
+                    useFlexGap
+                  >
+                    <Button
+                      variant="contained"
+                      startIcon={<DashboardCustomizeRoundedIcon />}
+                      disabled={!!sceneActionLoading}
+                      onClick={() => sendSceneAction("layout_1", "layout")}
+                      sx={{
+                        minHeight: 44,
+                        borderRadius: 999,
+                        textTransform: "none",
+                        fontWeight: 800,
+                        px: 2.2,
+                        background:
+                          "linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%)",
+                      }}
+                    >
+                      {isActionBusy("layout_1", "layout")
+                        ? "Sending..."
+                        : "Layout 1"}
+                    </Button>
+
+                    <Button
+                      variant="outlined"
+                      startIcon={<DashboardCustomizeRoundedIcon />}
+                      disabled={!!sceneActionLoading}
+                      onClick={() => sendSceneAction("layout_2", "layout")}
+                      sx={{
+                        minHeight: 44,
+                        borderRadius: 999,
+                        textTransform: "none",
+                        fontWeight: 800,
+                        px: 2.2,
+                        color: "#fff",
+                        borderColor: "rgba(148,163,184,0.28)",
+                        background: "rgba(255,255,255,0.02)",
+                      }}
+                    >
+                      {isActionBusy("layout_2", "layout")
+                        ? "Sending..."
+                        : "Layout 2"}
+                    </Button>
+                  </Stack>
+                </Stack>
+              </Stack>
+            </Box>
+          ) : null}
 
           {!isFullscreen ? (
             <Stack direction="row" justifyContent="flex-end">
