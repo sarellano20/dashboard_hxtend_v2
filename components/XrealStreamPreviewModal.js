@@ -3,26 +3,60 @@ import {
   Box,
   Button,
   Chip,
+  CircularProgress,
   Dialog,
   DialogContent,
   DialogTitle,
+  Fade,
   Stack,
   Typography,
 } from "@mui/material";
 import RefreshRoundedIcon from "@mui/icons-material/RefreshRounded";
 import VideocamRoundedIcon from "@mui/icons-material/VideocamRounded";
+import SensorsRoundedIcon from "@mui/icons-material/SensorsRounded";
 
 const HEALTH_URL = "/api/xreal-web/health";
+const OFFER_URL = "/api/xreal-web/offer";
 
 export default function XrealStreamPreviewModal({ open, onClose }) {
-  const [serverStatus, setServerStatus] = React.useState("checking");
-  const [streamReady, setStreamReady] = React.useState(false);
-  const [refreshKey, setRefreshKey] = React.useState(0);
-  const [checkingStream, setCheckingStream] = React.useState(false);
+  const videoRef = React.useRef(null);
+  const pcRef = React.useRef(null);
+  const retryTimerRef = React.useRef(null);
+  const mountedRef = React.useRef(false);
 
-  const streamUrl = React.useMemo(() => {
-    return `/api/xreal-web/mjpeg?t=${refreshKey}`;
-  }, [refreshKey]);
+  const [serverStatus, setServerStatus] = React.useState("checking");
+  const [streamStatus, setStreamStatus] = React.useState("loading");
+  const [statusText, setStatusText] = React.useState("Preparing stream...");
+  const [connectionState, setConnectionState] = React.useState("idle");
+  const [refreshTick, setRefreshTick] = React.useState(0);
+
+  const clearRetry = React.useCallback(() => {
+    if (retryTimerRef.current) {
+      clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+  }, []);
+
+  const cleanupPeer = React.useCallback(() => {
+    if (pcRef.current) {
+      try {
+        pcRef.current.ontrack = null;
+        pcRef.current.onconnectionstatechange = null;
+        pcRef.current.oniceconnectionstatechange = null;
+        pcRef.current.close();
+      } catch {}
+      pcRef.current = null;
+    }
+
+    if (videoRef.current) {
+      try {
+        videoRef.current.pause();
+      } catch {}
+      try {
+        videoRef.current.srcObject = null;
+      } catch {}
+    }
+  }, []);
 
   const checkServer = React.useCallback(async () => {
     try {
@@ -38,29 +72,179 @@ export default function XrealStreamPreviewModal({ open, onClose }) {
     }
   }, []);
 
-  const refreshAll = React.useCallback(async () => {
-    setCheckingStream(true);
-    setRefreshKey(Date.now());
-    const ok = await checkServer();
-    setStreamReady(ok);
-    setCheckingStream(false);
-  }, [checkServer]);
+  const scheduleReconnect = React.useCallback(
+    (delay = 1800) => {
+      if (!mountedRef.current) return;
+      clearRetry();
+
+      retryTimerRef.current = setTimeout(() => {
+        setRefreshTick(Date.now());
+      }, delay);
+    },
+    [clearRetry]
+  );
+
+  const startWebRTC = React.useCallback(async () => {
+    clearRetry();
+    cleanupPeer();
+
+    setStreamStatus("loading");
+    setStatusText("Detecting incoming XREAL stream...");
+    setConnectionState("connecting");
+
+    const serverOk = await checkServer();
+    if (!serverOk) {
+      setStreamStatus("loading");
+      setStatusText("Waiting for server connection...");
+      scheduleReconnect(2500);
+      return;
+    }
+
+    try {
+      const pc = new RTCPeerConnection({
+        iceServers: [{ urls: ["stun:stun.l.google.com:19302"] }],
+      });
+
+      pcRef.current = pc;
+
+      pc.ontrack = async (event) => {
+        if (!mountedRef.current) return;
+
+        let stream = null;
+        if (event.streams && event.streams[0]) {
+          stream = event.streams[0];
+        } else {
+          stream = new MediaStream([event.track]);
+        }
+
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+
+          try {
+            await videoRef.current.play();
+          } catch (err) {
+            console.error("Video play error:", err);
+          }
+        }
+
+        setStreamStatus("live");
+        setStatusText("Live POV stream");
+      };
+
+      pc.onconnectionstatechange = () => {
+        if (!mountedRef.current || !pcRef.current) return;
+
+        const state = pc.connectionState;
+        setConnectionState(state);
+
+        if (state === "connecting") {
+          setStreamStatus("loading");
+          setStatusText("Connecting to live stream...");
+        }
+
+        if (state === "connected") {
+          setStatusText("Live POV stream");
+        }
+
+        if (
+          state === "failed" ||
+          state === "disconnected" ||
+          state === "closed"
+        ) {
+          setStreamStatus("loading");
+          setStatusText("Stream interrupted. Reconnecting...");
+          cleanupPeer();
+          scheduleReconnect(1600);
+        }
+      };
+
+      pc.oniceconnectionstatechange = () => {
+        if (!mountedRef.current || !pcRef.current) return;
+
+        const state = pc.iceConnectionState;
+        if (
+          state === "failed" ||
+          state === "disconnected" ||
+          state === "closed"
+        ) {
+          setStreamStatus("loading");
+          setStatusText("Signal lost. Waiting for stream...");
+          cleanupPeer();
+          scheduleReconnect(1600);
+        }
+      };
+
+      const offer = await pc.createOffer({
+        offerToReceiveVideo: true,
+        offerToReceiveAudio: false,
+      });
+
+      await pc.setLocalDescription(offer);
+
+      const response = await fetch(OFFER_URL, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          sdp: pc.localDescription.sdp,
+          type: pc.localDescription.type,
+        }),
+      });
+
+      const answer = await response.json();
+
+      if (!response.ok) {
+        throw new Error(answer?.error || "Unable to start WebRTC stream");
+      }
+
+      await pc.setRemoteDescription(answer);
+    } catch (error) {
+      console.error("WebRTC modal error:", error);
+      setStreamStatus("loading");
+      setStatusText("Waiting for XREAL POV stream...");
+      cleanupPeer();
+      scheduleReconnect(2200);
+    }
+  }, [checkServer, cleanupPeer, clearRetry, scheduleReconnect]);
+
+  const manualRefresh = React.useCallback(async () => {
+    setStatusText("Refreshing stream...");
+    setRefreshTick(Date.now());
+  }, []);
 
   React.useEffect(() => {
     if (!open) return;
-    refreshAll();
-  }, [open, refreshAll]);
+
+    mountedRef.current = true;
+    startWebRTC();
+
+    return () => {
+      mountedRef.current = false;
+      clearRetry();
+      cleanupPeer();
+      setConnectionState("idle");
+      setStreamStatus("loading");
+      setStatusText("Preparing stream...");
+    };
+  }, [open, refreshTick, startWebRTC, clearRetry, cleanupPeer]);
 
   React.useEffect(() => {
     if (!open) return;
 
     const interval = setInterval(async () => {
-      if (serverStatus === "online" && streamReady) return;
-      await refreshAll();
+      const ok = await checkServer();
+
+      if (!ok) {
+        setStreamStatus("loading");
+        setStatusText("Waiting for server connection...");
+      }
     }, 4000);
 
     return () => clearInterval(interval);
-  }, [open, serverStatus, streamReady, refreshAll]);
+  }, [open, checkServer]);
+
+  const showLoader = serverStatus !== "online" || streamStatus !== "live";
 
   return (
     <Dialog
@@ -111,17 +295,36 @@ export default function XrealStreamPreviewModal({ open, onClose }) {
             </Box>
           </Stack>
 
-          <Chip
-            label={
-              serverStatus === "online"
-                ? "Server Connected"
-                : serverStatus === "offline"
-                ? "Server Offline"
-                : "Checking server..."
-            }
-            color={serverStatus === "online" ? "success" : "default"}
-            sx={{ fontWeight: 700 }}
-          />
+          <Stack direction="row" spacing={1} flexWrap="wrap">
+            <Chip
+              label={
+                serverStatus === "online"
+                  ? "Server Connected"
+                  : serverStatus === "offline"
+                  ? "Server Offline"
+                  : "Checking server..."
+              }
+              color={serverStatus === "online" ? "success" : "default"}
+              sx={{ fontWeight: 700 }}
+            />
+            <Chip
+              label={
+                streamStatus === "live"
+                  ? "Stream Live"
+                  : connectionState === "connecting"
+                  ? "Connecting..."
+                  : "Waiting Stream"
+              }
+              sx={{
+                fontWeight: 700,
+                background:
+                  streamStatus === "live"
+                    ? "rgba(34,197,94,0.14)"
+                    : "rgba(148,163,184,0.14)",
+                color: streamStatus === "live" ? "#4ade80" : "#cbd5e1",
+              }}
+            />
+          </Stack>
         </Stack>
       </DialogTitle>
 
@@ -131,7 +334,7 @@ export default function XrealStreamPreviewModal({ open, onClose }) {
             <Button
               variant="contained"
               startIcon={<RefreshRoundedIcon />}
-              onClick={refreshAll}
+              onClick={manualRefresh}
               sx={{
                 minWidth: 180,
                 borderRadius: 3,
@@ -159,80 +362,81 @@ export default function XrealStreamPreviewModal({ open, onClose }) {
               position: "relative",
             }}
           >
-            {serverStatus !== "online" ? (
-              <Stack spacing={1.2} alignItems="center">
-                <Box
-                  sx={{
-                    width: 76,
-                    height: 76,
-                    borderRadius: "50%",
-                    background: "rgba(37,99,235,0.14)",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    border: "1px solid rgba(96,165,250,0.18)",
-                  }}
-                >
-                  <VideocamRoundedIcon sx={{ color: "#60a5fa", fontSize: 34 }} />
-                </Box>
+            <video
+              ref={videoRef}
+              autoPlay
+              playsInline
+              muted
+              style={{
+                width: "100%",
+                height: "100%",
+                objectFit: "contain",
+                background: "#000",
+                display: "block",
+              }}
+            />
 
-                <Typography variant="h6" fontWeight={700}>
-                  Waiting for server
-                </Typography>
-                <Typography
-                  variant="body2"
-                  sx={{ color: "#94a3b8", textAlign: "center" }}
-                >
-                  Start the Python server so the POV stream can be received.
-                </Typography>
-              </Stack>
-            ) : !streamReady ? (
-              <Stack spacing={1.5} alignItems="center">
-                <Box
-                  sx={{
-                    width: 84,
-                    height: 84,
-                    borderRadius: "50%",
-                    background:
-                      "radial-gradient(circle, rgba(37,99,235,0.22) 0%, rgba(37,99,235,0.10) 60%, rgba(37,99,235,0.04) 100%)",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    border: "1px solid rgba(96,165,250,0.18)",
-                  }}
-                >
-                  <VideocamRoundedIcon sx={{ color: "#60a5fa", fontSize: 36 }} />
-                </Box>
-
-                <Typography variant="h6" fontWeight={700}>
-                  Detecting POV stream...
-                </Typography>
-                <Typography
-                  variant="body2"
-                  sx={{ color: "#94a3b8", textAlign: "center", maxWidth: 420 }}
-                >
-                  {checkingStream
-                    ? "Checking for incoming video from the connected glasses."
-                    : "Waiting for the XREAL POV stream to become available automatically."}
-                </Typography>
-              </Stack>
-            ) : (
+            <Fade in={showLoader} unmountOnExit>
               <Box
-                component="img"
-                key={streamUrl}
-                src={streamUrl}
-                alt="XREAL POV stream"
                 sx={{
-                  width: "100%",
-                  height: "100%",
-                  objectFit: "contain",
-                  backgroundColor: "#000",
+                  position: "absolute",
+                  inset: 0,
+                  background:
+                    "radial-gradient(circle at center, rgba(15,23,42,0.65) 0%, rgba(2,6,23,0.92) 100%)",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  zIndex: 3,
                 }}
-                onError={() => {
-                  setStreamReady(false);
-                }}
-              />
-            )}
+              >
+                <Stack spacing={2} alignItems="center" sx={{ px: 3 }}>
+                  <Box
+                    sx={{
+                      width: 96,
+                      height: 96,
+                      borderRadius: "50%",
+                      background:
+                        "radial-gradient(circle, rgba(37,99,235,0.24) 0%, rgba(37,99,235,0.10) 60%, rgba(37,99,235,0.03) 100%)",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      border: "1px solid rgba(96,165,250,0.18)",
+                      position: "relative",
+                    }}
+                  >
+                    <CircularProgress
+                      size={70}
+                      thickness={3.2}
+                      sx={{
+                        color: "#60a5fa",
+                        position: "absolute",
+                      }}
+                    />
+                    <SensorsRoundedIcon sx={{ color: "#93c5fd", fontSize: 34 }} />
+                  </Box>
+
+                  <Typography variant="h6" fontWeight={800}>
+                    {serverStatus !== "online"
+                      ? "Waiting for server"
+                      : "Detecting POV stream..."}
+                  </Typography>
+
+                  <Typography
+                    variant="body2"
+                    sx={{
+                      color: "#94a3b8",
+                      textAlign: "center",
+                      maxWidth: 440,
+                      lineHeight: 1.7,
+                    }}
+                  >
+                    {serverStatus !== "online"
+                      ? "Start the Python WebRTC bridge so the XREAL live preview can connect."
+                      : statusText}
+                  </Typography>
+                </Stack>
+              </Box>
+            </Fade>
           </Box>
 
           <Stack direction="row" justifyContent="flex-end">
