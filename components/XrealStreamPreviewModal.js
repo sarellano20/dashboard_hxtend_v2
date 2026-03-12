@@ -16,22 +16,17 @@ import VideocamRoundedIcon from "@mui/icons-material/VideocamRounded";
 import SensorsRoundedIcon from "@mui/icons-material/SensorsRounded";
 import FullscreenRoundedIcon from "@mui/icons-material/FullscreenRounded";
 import FullscreenExitRoundedIcon from "@mui/icons-material/FullscreenExitRounded";
+import PlayArrowRoundedIcon from "@mui/icons-material/PlayArrowRounded";
 
 const HEALTH_URL = "/api/xreal-web/health";
 const OFFER_URL = "/api/xreal-web/offer";
-const SESSION_URL = "/api/xreal-web/session";
 
-function makeSessionId() {
-  return `xreal_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
-}
-
-export default function XrealStreamPreviewModal({ open, onClose, userId }) {
+export default function XrealStreamPreviewModal({ open, onClose }) {
   const videoRef = React.useRef(null);
   const containerRef = React.useRef(null);
   const pcRef = React.useRef(null);
   const retryTimerRef = React.useRef(null);
   const mountedRef = React.useRef(false);
-  const localSessionIdRef = React.useRef(makeSessionId());
 
   const [serverStatus, setServerStatus] = React.useState("checking");
   const [streamStatus, setStreamStatus] = React.useState("loading");
@@ -39,6 +34,7 @@ export default function XrealStreamPreviewModal({ open, onClose, userId }) {
   const [connectionState, setConnectionState] = React.useState("idle");
   const [refreshTick, setRefreshTick] = React.useState(0);
   const [isFullscreen, setIsFullscreen] = React.useState(false);
+  const [needsUserStart, setNeedsUserStart] = React.useState(false);
 
   const clearRetry = React.useCallback(() => {
     if (retryTimerRef.current) {
@@ -68,48 +64,6 @@ export default function XrealStreamPreviewModal({ open, onClose, userId }) {
     }
   }, []);
 
-  const publishSessionState = React.useCallback(
-    async (isOpen) => {
-      if (!userId) return;
-
-      try {
-        await fetch(SESSION_URL, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            userId,
-            isOpen,
-            sessionId: localSessionIdRef.current,
-          }),
-        });
-      } catch (error) {
-        console.error("publishSessionState error:", error);
-      }
-    },
-    [userId]
-  );
-
-  const fetchSessionState = React.useCallback(async () => {
-    if (!userId) return null;
-
-    try {
-      const res = await fetch(
-        `${SESSION_URL}?userId=${encodeURIComponent(userId)}`,
-        { cache: "no-store" }
-      );
-
-      const data = await res.json();
-      if (!res.ok || !data?.ok) return null;
-
-      return data.session;
-    } catch (error) {
-      console.error("fetchSessionState error:", error);
-      return null;
-    }
-  }, [userId]);
-
   const checkServer = React.useCallback(async () => {
     try {
       const res = await fetch(HEALTH_URL, { cache: "no-store" });
@@ -136,9 +90,36 @@ export default function XrealStreamPreviewModal({ open, onClose, userId }) {
     [clearRetry]
   );
 
+  const ensureVideoPlayback = React.useCallback(async () => {
+    if (!videoRef.current) return;
+
+    try {
+      await videoRef.current.play();
+      setNeedsUserStart(false);
+    } catch (error) {
+      console.error("Autoplay blocked:", error);
+      setNeedsUserStart(true);
+      setStatusText("Tap Start Stream to begin playback");
+    }
+  }, []);
+
+  const handleManualStart = React.useCallback(async () => {
+    if (!videoRef.current) return;
+
+    try {
+      await videoRef.current.play();
+      setNeedsUserStart(false);
+      setStreamStatus("live");
+      setStatusText("Live POV stream");
+    } catch (error) {
+      console.error("Manual play failed:", error);
+    }
+  }, []);
+
   const startWebRTC = React.useCallback(async () => {
     clearRetry();
     cleanupPeer();
+    setNeedsUserStart(false);
 
     setStreamStatus("loading");
     setStatusText("Detecting incoming XREAL stream...");
@@ -159,6 +140,8 @@ export default function XrealStreamPreviewModal({ open, onClose, userId }) {
 
       pcRef.current = pc;
 
+      pc.addTransceiver("video", { direction: "recvonly" });
+
       pc.ontrack = async (event) => {
         if (!mountedRef.current) return;
 
@@ -171,11 +154,7 @@ export default function XrealStreamPreviewModal({ open, onClose, userId }) {
 
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
-          try {
-            await videoRef.current.play();
-          } catch (err) {
-            console.error("Video play error:", err);
-          }
+          await ensureVideoPlayback();
         }
 
         setStreamStatus("live");
@@ -194,7 +173,7 @@ export default function XrealStreamPreviewModal({ open, onClose, userId }) {
         }
 
         if (state === "connected") {
-          setStatusText("Live POV stream");
+          setStatusText(needsUserStart ? "Tap Start Stream" : "Live POV stream");
         }
 
         if (
@@ -225,11 +204,7 @@ export default function XrealStreamPreviewModal({ open, onClose, userId }) {
         }
       };
 
-      const offer = await pc.createOffer({
-        offerToReceiveVideo: true,
-        offerToReceiveAudio: false,
-      });
-
+      const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
 
       const response = await fetch(OFFER_URL, {
@@ -257,7 +232,14 @@ export default function XrealStreamPreviewModal({ open, onClose, userId }) {
       cleanupPeer();
       scheduleReconnect(2200);
     }
-  }, [checkServer, cleanupPeer, clearRetry, scheduleReconnect]);
+  }, [
+    checkServer,
+    cleanupPeer,
+    clearRetry,
+    scheduleReconnect,
+    ensureVideoPlayback,
+    needsUserStart,
+  ]);
 
   const manualRefresh = React.useCallback(() => {
     setStatusText("Refreshing stream...");
@@ -273,6 +255,8 @@ export default function XrealStreamPreviewModal({ open, onClose, userId }) {
         await target.requestFullscreen();
       } else if (target.webkitRequestFullscreen) {
         target.webkitRequestFullscreen();
+      } else if (target.msRequestFullscreen) {
+        target.msRequestFullscreen();
       } else if (videoRef.current?.webkitEnterFullscreen) {
         videoRef.current.webkitEnterFullscreen();
       }
@@ -285,8 +269,13 @@ export default function XrealStreamPreviewModal({ open, onClose, userId }) {
     try {
       if (document.fullscreenElement && document.exitFullscreen) {
         await document.exitFullscreen();
-      } else if (document.webkitFullscreenElement && document.webkitExitFullscreen) {
+      } else if (
+        document.webkitFullscreenElement &&
+        document.webkitExitFullscreen
+      ) {
         document.webkitExitFullscreen();
+      } else if (document.msFullscreenElement && document.msExitFullscreen) {
+        document.msExitFullscreen();
       }
     } catch (error) {
       console.error("Exit fullscreen error:", error);
@@ -296,16 +285,27 @@ export default function XrealStreamPreviewModal({ open, onClose, userId }) {
   React.useEffect(() => {
     const handleFullscreenChange = () => {
       const active =
-        !!document.fullscreenElement || !!document.webkitFullscreenElement;
+        !!document.fullscreenElement ||
+        !!document.webkitFullscreenElement ||
+        !!document.msFullscreenElement;
+
       setIsFullscreen(active);
     };
 
     document.addEventListener("fullscreenchange", handleFullscreenChange);
     document.addEventListener("webkitfullscreenchange", handleFullscreenChange);
+    document.addEventListener("msfullscreenchange", handleFullscreenChange);
 
     return () => {
       document.removeEventListener("fullscreenchange", handleFullscreenChange);
-      document.removeEventListener("webkitfullscreenchange", handleFullscreenChange);
+      document.removeEventListener(
+        "webkitfullscreenchange",
+        handleFullscreenChange
+      );
+      document.removeEventListener(
+        "msfullscreenchange",
+        handleFullscreenChange
+      );
     };
   }, []);
 
@@ -313,7 +313,6 @@ export default function XrealStreamPreviewModal({ open, onClose, userId }) {
     if (!open) return;
 
     mountedRef.current = true;
-    publishSessionState(true);
     startWebRTC();
 
     return () => {
@@ -323,29 +322,24 @@ export default function XrealStreamPreviewModal({ open, onClose, userId }) {
       setConnectionState("idle");
       setStreamStatus("loading");
       setStatusText("Preparing stream...");
-      publishSessionState(false);
+      setNeedsUserStart(false);
     };
-  }, [open, refreshTick, startWebRTC, clearRetry, cleanupPeer, publishSessionState]);
+  }, [open, refreshTick, startWebRTC, clearRetry, cleanupPeer]);
 
   React.useEffect(() => {
-    if (!userId) return;
+    if (!open) return;
 
     const interval = setInterval(async () => {
-      const session = await fetchSessionState();
-      if (!session) return;
+      const ok = await checkServer();
 
-      if (session.isOpen && !open) {
-        // esto lo manejará el dashboard abriendo la modal
-      }
-
-      if (!session.isOpen && open) {
+      if (!ok) {
         setStreamStatus("loading");
-        setStatusText("Waiting for XREAL POV stream...");
+        setStatusText("Waiting for server connection...");
       }
-    }, 2000);
+    }, 4000);
 
     return () => clearInterval(interval);
-  }, [userId, open, fetchSessionState]);
+  }, [open, checkServer]);
 
   const showLoader = serverStatus !== "online" || streamStatus !== "live";
 
@@ -357,7 +351,10 @@ export default function XrealStreamPreviewModal({ open, onClose, userId }) {
       maxWidth="lg"
       PaperProps={{
         sx: {
-          borderRadius: 4,
+          width: { xs: "calc(100vw - 20px)", sm: "100%" },
+          maxWidth: { xs: "100%", sm: "lg" },
+          m: { xs: 1.25, sm: 2 },
+          borderRadius: { xs: 5, sm: 4 },
           background:
             "linear-gradient(180deg, rgba(11,18,32,1) 0%, rgba(2,6,23,1) 100%)",
           color: "#ffffff",
@@ -366,39 +363,53 @@ export default function XrealStreamPreviewModal({ open, onClose, userId }) {
         },
       }}
     >
-      <DialogTitle sx={{ pb: 1.2 }}>
-        <Stack
-          direction={{ xs: "column", sm: "row" }}
-          alignItems={{ xs: "flex-start", sm: "center" }}
-          justifyContent="space-between"
-          spacing={1.5}
-        >
+      <DialogTitle sx={{ pb: 1.2, px: { xs: 2, sm: 3 } }}>
+        <Stack spacing={1.5}>
           <Stack direction="row" spacing={1.2} alignItems="center">
             <Box
               sx={{
-                width: 42,
-                height: 42,
+                width: { xs: 44, sm: 42 },
+                height: { xs: 44, sm: 42 },
                 borderRadius: 2.5,
                 background: "rgba(37,99,235,0.16)",
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "center",
+                flexShrink: 0,
               }}
             >
               <VideocamRoundedIcon sx={{ color: "#60a5fa" }} />
             </Box>
 
-            <Box>
-              <Typography variant="h6" sx={{ fontWeight: 800 }}>
+            <Box sx={{ minWidth: 0 }}>
+              <Typography
+                variant="h6"
+                sx={{
+                  fontWeight: 800,
+                  fontSize: { xs: "1.9rem", sm: "1.25rem" },
+                  lineHeight: 1.1,
+                }}
+              >
                 XREAL POV Stream
               </Typography>
-              <Typography variant="body2" sx={{ color: "#94a3b8" }}>
+              <Typography
+                variant="body2"
+                sx={{
+                  color: "#94a3b8",
+                  fontSize: { xs: "1.05rem", sm: "0.95rem" },
+                }}
+              >
                 Live first-person preview from the connected glasses
               </Typography>
             </Box>
           </Stack>
 
-          <Stack direction="row" spacing={1} flexWrap="wrap">
+          <Stack
+            direction="row"
+            spacing={1}
+            flexWrap="wrap"
+            useFlexGap
+          >
             <Chip
               label={
                 serverStatus === "online"
@@ -408,7 +419,7 @@ export default function XrealStreamPreviewModal({ open, onClose, userId }) {
                   : "Checking server..."
               }
               color={serverStatus === "online" ? "success" : "default"}
-              sx={{ fontWeight: 700 }}
+              sx={{ fontWeight: 700, fontSize: { xs: "0.95rem", sm: "0.8rem" } }}
             />
             <Chip
               label={
@@ -420,6 +431,7 @@ export default function XrealStreamPreviewModal({ open, onClose, userId }) {
               }
               sx={{
                 fontWeight: 700,
+                fontSize: { xs: "0.95rem", sm: "0.8rem" },
                 background:
                   streamStatus === "live"
                     ? "rgba(34,197,94,0.14)"
@@ -431,24 +443,32 @@ export default function XrealStreamPreviewModal({ open, onClose, userId }) {
         </Stack>
       </DialogTitle>
 
-      <DialogContent>
-        <Stack spacing={2.5}>
+      <DialogContent sx={{ px: { xs: 2, sm: 3 }, pb: { xs: 2, sm: 3 } }}>
+        <Stack spacing={2}>
           <Stack
             direction={{ xs: "column", sm: "row" }}
             justifyContent="space-between"
-            spacing={1.5}
+            spacing={1.2}
           >
-            <Stack direction="row" spacing={1.2} flexWrap="wrap">
+            <Stack
+              direction={{ xs: "column", sm: "row" }}
+              spacing={1.2}
+              useFlexGap
+            >
               <Button
+                fullWidth={false}
                 variant="contained"
                 startIcon={<RefreshRoundedIcon />}
                 onClick={manualRefresh}
                 sx={{
-                  minWidth: 170,
+                  minWidth: { xs: "100%", sm: 170 },
                   borderRadius: 3,
                   textTransform: "none",
                   fontWeight: 700,
+                  py: { xs: 1.2, sm: 1 },
+                  fontSize: { xs: "1rem", sm: "0.95rem" },
                   background: "linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%)",
+                  boxShadow: "0 12px 30px rgba(37,99,235,0.28)",
                 }}
               >
                 Refresh Stream
@@ -460,10 +480,12 @@ export default function XrealStreamPreviewModal({ open, onClose, userId }) {
                   startIcon={<FullscreenRoundedIcon />}
                   onClick={enterFullscreen}
                   sx={{
-                    minWidth: 170,
+                    minWidth: { xs: "100%", sm: 170 },
                     borderRadius: 3,
                     textTransform: "none",
                     fontWeight: 700,
+                    py: { xs: 1.2, sm: 1 },
+                    fontSize: { xs: "1rem", sm: "0.95rem" },
                     color: "#fff",
                     borderColor: "#475569",
                   }}
@@ -476,10 +498,12 @@ export default function XrealStreamPreviewModal({ open, onClose, userId }) {
                   startIcon={<FullscreenExitRoundedIcon />}
                   onClick={exitFullscreen}
                   sx={{
-                    minWidth: 170,
+                    minWidth: { xs: "100%", sm: 170 },
                     borderRadius: 3,
                     textTransform: "none",
                     fontWeight: 700,
+                    py: { xs: 1.2, sm: 1 },
+                    fontSize: { xs: "1rem", sm: "0.95rem" },
                     color: "#fff",
                     borderColor: "#475569",
                   }}
@@ -494,12 +518,14 @@ export default function XrealStreamPreviewModal({ open, onClose, userId }) {
             ref={containerRef}
             sx={{
               width: "100%",
-              minHeight: 460,
+              minHeight: { xs: 360, sm: 460 },
               height: isFullscreen ? "100vh" : "auto",
               borderRadius: isFullscreen ? 0 : 4,
               overflow: "hidden",
               background: "#000",
-              border: isFullscreen ? "none" : "1px solid rgba(148,163,184,0.14)",
+              border: isFullscreen
+                ? "none"
+                : "1px solid rgba(148,163,184,0.14)",
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
@@ -511,6 +537,7 @@ export default function XrealStreamPreviewModal({ open, onClose, userId }) {
               autoPlay
               playsInline
               muted
+              controls={false}
               style={{
                 width: "100%",
                 height: "100%",
@@ -519,6 +546,39 @@ export default function XrealStreamPreviewModal({ open, onClose, userId }) {
                 display: "block",
               }}
             />
+
+            {needsUserStart && streamStatus === "live" ? (
+              <Box
+                sx={{
+                  position: "absolute",
+                  inset: 0,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  background: "rgba(2,6,23,0.45)",
+                  zIndex: 4,
+                }}
+              >
+                <Button
+                  variant="contained"
+                  startIcon={<PlayArrowRoundedIcon />}
+                  onClick={handleManualStart}
+                  sx={{
+                    borderRadius: 999,
+                    px: 3,
+                    py: 1.4,
+                    textTransform: "none",
+                    fontWeight: 800,
+                    fontSize: { xs: "1rem", sm: "0.95rem" },
+                    background:
+                      "linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%)",
+                    boxShadow: "0 16px 36px rgba(37,99,235,0.32)",
+                  }}
+                >
+                  Start Stream
+                </Button>
+              </Box>
+            ) : null}
 
             <Fade in={showLoader} unmountOnExit>
               <Box
@@ -536,8 +596,8 @@ export default function XrealStreamPreviewModal({ open, onClose, userId }) {
                 <Stack spacing={2} alignItems="center" sx={{ px: 3 }}>
                   <Box
                     sx={{
-                      width: 96,
-                      height: 96,
+                      width: { xs: 92, sm: 96 },
+                      height: { xs: 92, sm: 96 },
                       borderRadius: "50%",
                       background:
                         "radial-gradient(circle, rgba(37,99,235,0.24) 0%, rgba(37,99,235,0.10) 60%, rgba(37,99,235,0.03) 100%)",
@@ -559,7 +619,14 @@ export default function XrealStreamPreviewModal({ open, onClose, userId }) {
                     <SensorsRoundedIcon sx={{ color: "#93c5fd", fontSize: 34 }} />
                   </Box>
 
-                  <Typography variant="h6" fontWeight={800}>
+                  <Typography
+                    variant="h6"
+                    fontWeight={800}
+                    sx={{
+                      fontSize: { xs: "1.8rem", sm: "1.25rem" },
+                      textAlign: "center",
+                    }}
+                  >
                     {serverStatus !== "online"
                       ? "Waiting for server"
                       : "Detecting POV stream..."}
@@ -572,6 +639,7 @@ export default function XrealStreamPreviewModal({ open, onClose, userId }) {
                       textAlign: "center",
                       maxWidth: 440,
                       lineHeight: 1.7,
+                      fontSize: { xs: "1rem", sm: "0.95rem" },
                     }}
                   >
                     {serverStatus !== "online"
@@ -588,8 +656,12 @@ export default function XrealStreamPreviewModal({ open, onClose, userId }) {
               onClick={onClose}
               variant="outlined"
               sx={{
-                borderRadius: 3,
+                minWidth: { xs: 120, sm: 110 },
+                borderRadius: 999,
                 textTransform: "none",
+                fontWeight: 700,
+                py: { xs: 1.1, sm: 0.9 },
+                fontSize: { xs: "1rem", sm: "0.95rem" },
                 color: "#fff",
                 borderColor: "#475569",
               }}

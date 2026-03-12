@@ -26,9 +26,8 @@ import XrealStreamPreviewModal from "../../components/XrealStreamPreviewModal";
 const XREAL_STATUS_URL = "/api/xreal/status";
 const USER_DASHBOARD_CONFIG_URL = "/api/user/dashboard-config";
 const MONITOR_LAYOUT_API_URL = "/api/hxtend/monitor-layout";
-const XREAL_SESSION_SYNC_URL = "/api/xreal-web/session";
 const STREAM_BASE_URL =
-  process.env.NEXT_PUBLIC_STREAM_BASE_URL || "http://192.168.8.100";
+  process.env.NEXT_PUBLIC_STREAM_BASE_URL || "http://192.168.8.221";
 
 const PLAN_DEFINITIONS = {
   basic: {
@@ -1601,34 +1600,6 @@ function DashboardContent() {
   ]);
 
   React.useEffect(() => {
-    if (!currentUserId) return;
-
-    const interval = setInterval(async () => {
-      try {
-        const res = await fetch(
-          `${XREAL_SESSION_SYNC_URL}?userId=${encodeURIComponent(currentUserId)}`,
-          { cache: "no-store" }
-        );
-
-        const data = await res.json();
-        if (!res.ok || !data?.ok || !data?.session) return;
-
-        const shouldBeOpen = Boolean(data.session.isOpen);
-
-        setXrealPreviewOpen((prev) => {
-          if (shouldBeOpen && !prev) return true;
-          if (!shouldBeOpen && prev) return false;
-          return prev;
-        });
-      } catch (error) {
-        console.error("xreal session sync error:", error);
-      }
-    }, 2000);
-
-    return () => clearInterval(interval);
-  }, [currentUserId]);
-
-  React.useEffect(() => {
     return () => {
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
       if (unityLayoutSaveTimerRef.current)
@@ -2149,7 +2120,6 @@ function DashboardContent() {
           setXrealPreviewOpen(false);
           setXrealPreviewDevice("");
         }}
-        userId={currentUserId}
         initialDevice={xrealPreviewDevice}
       />
     </ThemeProvider>
